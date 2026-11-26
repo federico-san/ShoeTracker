@@ -1,63 +1,40 @@
 using System.Globalization;
+using Microsoft.EntityFrameworkCore;
+using ShoeTracker.Data;
 using ShoeTracker.Models;
 using ShoeTracker.Services;
 
 /// <summary>
-/// TOP-LEVEL STATEMENTS
-/// Unlike classic C# which requires a Program class and a 'static void Main()' method,
-/// the compiler implicitly places all this code into a global entry point.
-/// Great for scripts and CLIs.
+/// "await using": asynchronously dispose of the context at the end of the program (DbContext implements IAsyncDisposable).
+/// Using "await" here at the top is what causes the compiler to generate an asynchronous Main for the entire file,
+/// without having to write it explicitly.
 /// </summary>
-
-var tracker = new TrackerService();
+await using var context = new ShoeTrackerContext();
 
 /// <summary>
-/// AppContext.BaseDirectory ensures the file path is always relative to the binary executable and not the current working directory.
-/// In other words, the path is always the same whether doing 'dotnet run' from the main directory or launch the exe from bin/Debug/net8.0
+/// Automatically applies migrations that haven't yet been applied to the database.
+/// Handy for a learning project; in a real-world production app, this step is often handled separately
+/// (e.g., by a deployment pipeline) rather than at every application startup.
 /// </summary>
-var dataFilePath = Path.Combine(AppContext.BaseDirectory, "shoetracker-data.json");
+await context.Database.MigrateAsync();
 
-bool loaded = tracker.LoadFromFile(dataFilePath);
-
-if (!loaded)
-{
-    //initial seed with current shoe rotation to avoid an empty application state
-    var hyperion3 = tracker.AddShoe("Brooks", "Hyperion 3", dropMm: 8, lifespan: 500);
-    var glizzymax2 = tracker.AddShoe("Brooks", "Glycerin Max 2", dropMm: 6, lifespan: 700);
-    var skyflow = tracker.AddShoe("HOKA", "Skyflow", dropMm: 5, lifespan: 600);
-
-    //some absolutely real runs
-    tracker.LogRun(glizzymax2.Id, 7.29, RunType.Easy, new DateOnly(2026, 07, 08));
-    tracker.LogRun(hyperion3.Id, 5.64, RunType.Tempo, new DateOnly(2026, 06, 06));
-    tracker.LogRun(glizzymax2.Id, 10.6, RunType.LongRun, new DateOnly(2026, 06, 14));
-    tracker.LogRun(hyperion3.Id, 7.64, RunType.Easy, new DateOnly(2026, 06, 12));
-    tracker.LogRun(skyflow.Id, 8.12, RunType.Recovery, new DateOnly(2026, 04, 12));
-    tracker.LogRun(skyflow.Id, 7.47, RunType.Easy, new DateOnly(2026, 04, 09));
-
-    tracker.SaveToFile(dataFilePath);
-}
-else
-{
-    Console.WriteLine($"Loaded data from {dataFilePath}");
-}
+var tracker = new TrackerService(context);
 
 bool running = true;
 
 while (running)
 {
     //main loop of the basic console interface
-    //keeps going until 'running' becomes false
+    //keeps going until 'running' turns false
     Console.WriteLine();
     Console.WriteLine("=== Shoe Tracker ===");
     Console.WriteLine();
-    Console.WriteLine("1. Shoes List");
-    Console.WriteLine("2. Add New Shoes");
+    Console.WriteLine("1. Shoes list");
+    Console.WriteLine("2. Add/Delete shoes");
     Console.WriteLine("3. Km/Month (for each pair)");
-    Console.WriteLine("4. Shoes To Retire");
-    Console.WriteLine("5. Runs List");
-    Console.WriteLine("6. Register Run");
-    Console.WriteLine("7. Edit Run");
-    Console.WriteLine("0. Exit");
+    Console.WriteLine("4. Runs list");
+    Console.WriteLine("5. Register/Edit run");
+    Console.WriteLine("6. Exit");
     Console.WriteLine();
     Console.WriteLine("====================");
     Console.WriteLine();
@@ -68,32 +45,22 @@ while (running)
     switch (choice)
     {
         case "1":
-            ListShoes(tracker);
+            await ListShoes(tracker);
             break;
         case "2":
-            AddShoeInteractive(tracker);
-            tracker.SaveToFile(dataFilePath);
+            await AddShoeInteractive(tracker);
             break;
         case "3":
-            ShowKmMonth(tracker);
+            await ShowKmMonth(tracker);
             break;
         case "4":
-            ShowShoesToRetire(tracker);
+            await ListRuns(tracker);
             break;
         case "5":
-            ListRuns(tracker);
+            await RegisterEditRunInteractive(tracker);
             break;
         case "6":
-            LogRunInteractive(tracker);
-            tracker.SaveToFile(dataFilePath);
-            break;
-        case "7":
-            EditRunInteractive(tracker);
-            tracker.SaveToFile(dataFilePath);
-            break;
-        case "0":
-            tracker.SaveToFile(dataFilePath);
-            running = false; //terminates the loop
+            running = false; //kills the loop
             break;
         default:
             Console.WriteLine("Invalid choice.");
@@ -104,6 +71,7 @@ while (running)
 // LOCAL FUNCTIONS
 //These functions are only visible within Program.cs / Main method.
 //They allow to split a very long file into reusable logical blocks.
+//Now "static async Task" instead of "static void". Rest of the pattern is same as before.
 
 /// <summary>
 /// Culture-robust KM parsing.
@@ -117,7 +85,7 @@ static bool TryParseDistance(string? input, out double distance)
     return double.TryParse(normalized, NumberStyles.Float, CultureInfo.InvariantCulture, out distance);
 }
 
-//Explicit date parsing in the dd/mm/yyyy format, independent from system culture similar to above.
+//Explicit date parsing in the dd/mm/yyyy format, independent from system culture; flexible on some formatting details.
 static bool TryParseDate(string? input, out DateOnly date)
 {
     string[] formats = { "d/M/yyyy", "d/M/yy" };
@@ -129,19 +97,19 @@ static bool TryParseDate(string? input, out DateOnly date)
         out date);
 }
 
-static void ListShoes(TrackerService tracker)
+static void PrintShoes(List<Shoe> shoes)
 {
     Console.WriteLine();
-    if (tracker.Shoes.Count == 0)
+    if (shoes.Count == 0)
     {
         Console.WriteLine("No shoes registered.");
         return;
     }
 
     //Console.WriteLine with index for numeric lists
-    for (int i=0; i < tracker.Shoes.Count; i++)
+    for (int i=0; i < shoes.Count; i++)
     {
-        var shoe = tracker.Shoes[i];
+        var shoe = shoes[i];
         //Ternary Operator: if Shoereplace == True assigns the string, else leave empty.
         var flag = shoe.ShoeReplace ? "!!! NEEDS REPLACEMENT !!!" : "";
         Console.WriteLine($"{i + 1}. {shoe}{flag}");
@@ -149,7 +117,35 @@ static void ListShoes(TrackerService tracker)
     Console.WriteLine();
 }
 
-static void AddShoeInteractive(TrackerService tracker)
+static async Task ListShoes(TrackerService tracker)
+{
+    var shoes = await tracker.GetShoesAsync();
+    PrintShoes(shoes);
+}
+
+static async Task AddShoeInteractive(TrackerService tracker)
+{
+    Console.WriteLine();
+    Console.WriteLine("1. Add shoe");
+    Console.WriteLine("2. Delete shoe");
+    Console.WriteLine("Choice: ");
+    var action = Console.ReadLine();
+
+    switch(action)
+    {
+        case "1":
+            await AddShoe(tracker);
+            break;
+        case "2":
+            await DeleteShoe(tracker);
+            break;
+        default:
+            Console.WriteLine("Invalid choice.");
+            break;
+    }
+}
+
+static async Task AddShoe(TrackerService tracker)
 {
     Console.Write("Brand: ");
     var brand = Console.ReadLine() ?? "Unknown";
@@ -166,25 +162,69 @@ static void AddShoeInteractive(TrackerService tracker)
     var lifespanInput = Console.ReadLine();
     int lifespan = string.IsNullOrWhiteSpace(lifespanInput) ? 700 : int.Parse(lifespanInput); //IsNullOrWhiteSpace method checks for null, empty string, or a string consisting only of spaces
 
-    var shoe = tracker.AddShoe(brand, model, drop, lifespan);
+    var shoe = await tracker.AddShoeAsync(brand, model, drop, lifespan);
     Console.WriteLine($"Added: {shoe}");
     Console.WriteLine();
 }
 
-static void ShowKmMonth(TrackerService tracker)
+static async Task DeleteShoe(TrackerService tracker)
 {
-    ListShoes(tracker);
-    if (tracker.Shoes.Count == 0) return;
+    var shoes = await tracker.GetShoesAsync();
+    PrintShoes(shoes);
+    if (shoes.Count == 0) return;
 
-    Console.Write("Shoes number: ");
-    if (!int.TryParse(Console.ReadLine(), out int index) || index < 1 || index > tracker.Shoes.Count)
+    Console.Write("Number of shoe to delete: ");
+    if (!int.TryParse(Console.ReadLine(), out int index) || index < 1 || index > shoes.Count)
     {
         Console.WriteLine("Invalid number.");
         return;
     }
 
-    var shoe = tracker.Shoes[index - 1];
-    var byMonth = tracker.GetKmByMonth(shoe.Id);
+    var shoe = shoes[index -1];
+
+    //Check how many runs are connected FIRST, so the user knows exactly what he is about to lose.
+    //The database-level cascade delete doesn't ask for confirmation by itself, the UI does that.
+    var runCount = await tracker.CountRunsAsync(shoe.Id);
+
+    Console.WriteLine();
+    if (runCount > 0)
+    {
+        var runWord = runCount == 1 ? "run" : "runs";
+        Console.WriteLine($"WARNING: {shoe} has {runCount} {runWord} registered.");
+        Console.WriteLine("Deleting the shoe will also delete ALL runs linked to it. This cannot be undone.");
+    }
+    else
+    {
+        Console.WriteLine($"You're about to delete: {shoe}");
+    }
+
+    Console.Write("Confirm? (Y/n): ");
+    var confirm = Console.ReadLine();
+    if (!string.Equals(confirm?.Trim(), "Y", StringComparison.OrdinalIgnoreCase))
+    {
+        Console.WriteLine("Deletion aborted.");
+        return;
+    }
+
+    bool deleted = await tracker.DeleteShoeAsync(shoe.Id);
+    Console.WriteLine(deleted ? "Shoe deleted." : "Error during deletion.");
+}
+
+static async Task ShowKmMonth(TrackerService tracker)
+{
+    var shoes = await tracker.GetShoesAsync();
+    PrintShoes(shoes);
+    if (shoes.Count == 0) return;
+
+    Console.Write("Shoes number: ");
+    if (!int.TryParse(Console.ReadLine(), out int index) || index < 1 || index > shoes.Count)
+    {
+        Console.WriteLine("Invalid number.");
+        return;
+    }
+
+    var shoe = shoes[index - 1];
+    var byMonth = await tracker.GetKmByMonthAsync(shoe.Id);
 
     Console.WriteLine();
     Console.WriteLine($"Km per month -- {shoe.Brand} {shoe.Model}");
@@ -195,61 +235,68 @@ static void ShowKmMonth(TrackerService tracker)
     Console.WriteLine();
 }
 
-static void ShowShoesToRetire(TrackerService tracker)
+static async Task ListRuns(TrackerService tracker)
 {
-    var toReplace = tracker.ShowShoesToRetire();
-    Console.WriteLine();
-    if (toReplace.Count == 0)
-    {
-        Console.WriteLine("No shoes have reached their max mileage yet.");
-        Console.WriteLine();
-        return;
-    }
+    var runs = await tracker.GetRunsAsync();
 
-    foreach (var shoe in toReplace)
-    {
-        Console.WriteLine($"!!! WARNING {shoe} !!!");
-    }
-    Console.WriteLine();
-}
-
-static void ListRuns(TrackerService tracker)
-{
-    if (tracker.Runs.Count == 0)
+    if (runs.Count == 0)
     {
         Console.WriteLine("No run registered.");
         return;
     }
 
-    //same sorting of EditRun
-    var sortedRuns = tracker.Runs.OrderByDescending(r => r.Date).ToList();
+    var shoes = await tracker.GetShoesAsync();
+    var sortedRuns = runs.OrderByDescending(r => r.Date).ToList();
 
     Console.WriteLine();
     Console.WriteLine("=== Registered Runs ===");
     Console.WriteLine();
     foreach (var r in sortedRuns)
     {
-        var shoe = tracker.Shoes.FirstOrDefault(s => s.Id == r.ShoeId);
-        var shoeLabel = shoe is not null ? $"{shoe.Brand} {shoe.Model}": "unknown shoe";
+        var shoe = shoes.FirstOrDefault(s => s.Id == r.ShoeId);
+        var shoeLabel = shoe is not null ? $"{shoe.Brand} {shoe.Model}": "unknown shoe.";
         Console.WriteLine($"{r} ({shoeLabel})");
     }
 
     Console.WriteLine();
 }
 
-static void LogRunInteractive(TrackerService tracker)
+static async Task RegisterEditRunInteractive(TrackerService tracker)
 {
-    ListShoes(tracker);
-    if (tracker.Shoes.Count == 0) return;
+    Console.WriteLine();
+    Console.WriteLine("1. Register Run");
+    Console.WriteLine("2. Edit Run");
+    var action = Console.ReadLine();
+
+    switch (action)
+    {
+        case "1":
+            await LogRunInteractive(tracker);
+            break;
+        case "2":
+            await EditRunInteractive(tracker);
+            break;
+        case "3":
+            Console.WriteLine("Invalid Choice");
+            break;
+    }
+
+}
+
+static async Task LogRunInteractive(TrackerService tracker)
+{
+    var shoes = await tracker.GetShoesAsync();
+    PrintShoes(shoes);
+    if (shoes.Count == 0) return;
 
     Console.Write("Shoes number: ");
-    if (!int.TryParse(Console.ReadLine(), out int index) || index < 1 || index > tracker.Shoes.Count)
+    if (!int.TryParse(Console.ReadLine(), out int index) || index < 1 || index > shoes.Count)
     {
         Console.Write("invalid number.");
         return;
     }
 
-    var shoe = tracker.Shoes[index - 1];
+    var shoe = shoes[index - 1];
 
     Console.Write("Distance (km, e.g. 8.14 or 8,14): ");
     if (!TryParseDistance(Console.ReadLine(), out double distance))
@@ -271,7 +318,7 @@ static void LogRunInteractive(TrackerService tracker)
         runDate = DateOnly.FromDateTime(DateTime.Now);
     }
 
-    Console.Write("Run type (Easy/Recovery/LongRun/Tempo/Intervals/Race}): ");
+    Console.Write("Run type (Easy/Recovery/LongRun/Tempo/Intervals/Race): ");
     var typeInput = Console.ReadLine();
 
     //Enum.TryParse attempts to convert the string into Enum.
@@ -282,33 +329,34 @@ static void LogRunInteractive(TrackerService tracker)
         type = RunType.Easy;
     }
 
-    var run = tracker.LogRun(shoe.Id, distance, type, runDate);
+    var run = await tracker.LogRunAsync(shoe.Id, distance, type, runDate);
     Console.WriteLine(run is not null ? $"Registered run: {run}" : "Error while registering.");
     Console.WriteLine();
 }
 
-static void EditRunInteractive(TrackerService tracker)
+static async Task EditRunInteractive(TrackerService tracker)
 {
-    if (tracker.Runs.Count == 0)
+    var runs = await tracker.GetRunsAsync();
+    if (runs.Count == 0)
     {
         Console.WriteLine("No run registered.");
         return;
     }
 
-    //Order runs by date (newest on top)
-    //use this list to resolve index chosen by the user as well
-    //otherwise they wouldn't match
-    var sortedRuns = tracker.Runs.OrderByDescending(r => r.Date).ToList();
+    var shoes = await tracker.GetShoesAsync();
+
+    //Sorting for visualization, also used to resolve the user-selected index (shown and selected must match).
+    var sortedRuns = runs.OrderByDescending(r => r.Date).ToList();
 
     //Summary of ALL runs (unfiltered by shoe) with progressive index and
     //shoe name for easy spotting
     Console.WriteLine();
     Console.WriteLine("=== Registered Runs ===");
-    for (int i=0; i < tracker.Runs.Count; i++)
+    for (int i=0; i < sortedRuns.Count; i++)
     {
         var r = sortedRuns[i];
-        var shoe = tracker.Shoes.FirstOrDefault(s => s.Id == r.ShoeId);
-        var shoeLabel = shoe is not null ? $"{shoe.Brand} {shoe.Model}" : "Unknown Shoe.";
+        var shoe = shoes.FirstOrDefault(s => s.Id == r.ShoeId);
+        var shoeLabel = shoe is not null ? $"{shoe.Brand} {shoe.Model}" : "unknown shoe.";
         Console.WriteLine($"{i + 1}. {r} ({shoeLabel})");
     }
 
@@ -325,14 +373,14 @@ static void EditRunInteractive(TrackerService tracker)
 
     // === Shoe ===
     Guid? newShoeId = null;
-    ListShoes(tracker);
+    PrintShoes(shoes);
     Console.Write("New shoe number: ");
     var shoeInput = Console.ReadLine();
     if (!string.IsNullOrWhiteSpace(shoeInput))
     {
-        if (int.TryParse(shoeInput, out int shoeIndex) && shoeIndex >= 1 && shoeIndex <= tracker.Shoes.Count)
+        if (int.TryParse(shoeInput, out int shoeIndex) && shoeIndex >= 1 && shoeIndex <= shoes.Count)
         {
-            newShoeId = tracker.Shoes[shoeIndex - 1].Id;
+            newShoeId = shoes[shoeIndex - 1].Id;
         }
         else
         {
@@ -342,7 +390,6 @@ static void EditRunInteractive(TrackerService tracker)
 
     // === Distance ===
     double? newDistance = null;
-    ListShoes(tracker);
     Console.Write($"New distance (km, current {runToEdit.DistanceKm:F2}): ");
     var distanceInput = Console.ReadLine();
     if (!string.IsNullOrWhiteSpace(distanceInput))
@@ -389,6 +436,6 @@ static void EditRunInteractive(TrackerService tracker)
         }
     }
 
-    bool updated = tracker.EditRun(runToEdit.Id, newShoeId, newDistance, newType, newDate);
+    bool updated = await tracker.EditRunAsync(runToEdit.Id, newShoeId, newDistance, newType, newDate);
     Console.WriteLine(updated ? "Updated run." : "Error while updating.");
 }

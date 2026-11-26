@@ -1,4 +1,4 @@
 .git/
 obj/
 bin/
-Migrations/
+.db
